@@ -19,10 +19,43 @@ class UnifiedBuffer
     private const LANG_COOKIE = 'universally_lang';
     private const SWITCH_PARAM = 'universally_switch';
     private const SOURCE_COOKIE_VALUE = 'source';
+    private const SLUG_RECHECK_TRANSIENT = 'universally_url_slug_recheck';
+
+    /** True when a translated GET skipped the slug lookup because the cached site config says the feature is off. */
+    private $slugLookupSkipped = false;
+
+    /** The translated request's own URI, kept before REQUEST_URI is rewritten to the source path. */
+    private $originalRequestUri = '';
 
     public function __construct()
     {
         add_action('init', [$this, 'setup'], 1);
+        add_action('template_redirect', [$this, 'recheckSlugsOn404'], 0);
+    }
+
+    /**
+     * A translated URL that 404s while the cached site config says translated
+     * slugs are off may be a slug the API already serves: the config is cached
+     * for 15 minutes, and the API's refresh push can fail to reach the site.
+     * Refetch the config (at most once a minute per site) and, if the feature
+     * turns out to be on, send the visitor back to the same URL so it resolves.
+     */
+    public function recheckSlugsOn404(): void
+    {
+        if (!$this->slugLookupSkipped || !is_404() || get_transient(self::SLUG_RECHECK_TRANSIENT) !== false) {
+            return;
+        }
+        set_transient(self::SLUG_RECHECK_TRANSIENT, 1, MINUTE_IN_SECONDS);
+        universally_get_site_config(true);
+        if (!universally_url_slugs_enabled() && !universally_url_slugs_used()) {
+            return;
+        }
+        if ($this->originalRequestUri === '') {
+            return;
+        }
+        nocache_headers();
+        wp_safe_redirect(esc_url_raw(home_url($this->originalRequestUri)), 302);
+        exit;
     }
 
     /**
@@ -267,6 +300,12 @@ class UnifiedBuffer
     {
         if (universally_path_is_non_translatable($pathAfterPrefix)) {
             return $pathAfterPrefix;
+        }
+
+        if ($isGet && !universally_url_slugs_enabled() && !universally_url_slugs_used()) {
+            $this->slugLookupSkipped = true;
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept verbatim for the recheck redirect, which escapes it.
+            $this->originalRequestUri = isset($_SERVER['REQUEST_URI']) ? wp_unslash($_SERVER['REQUEST_URI']) : '';
         }
 
         $resolved = universally_resolve_url_slug($langCode, $pathAfterPrefix);
