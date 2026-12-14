@@ -123,9 +123,19 @@ class UnifiedBuffer
             if (universally_remember_language_enabled()) {
                 $this->setLanguageCookie($langCode);
             }
-            if (universally_path_is_excluded($pathAfterPrefix)) {
-                $this->redirectToSource($pathAfterPrefix);
-            }
+        }
+
+        // Translated URL slugs: map /{lang}/articole/x/ back to the source path
+        // WordPress knows (/articles/x/). Non-GET requests are mapped too, so a
+        // form posting to its own translated URL still reaches the right post.
+        if ($pathAfterPrefix !== null) {
+            $pathAfterPrefix = $this->resolveTranslatedPath($langCode, $pathAfterPrefix, $isGet);
+        }
+
+        // Runs on the source path, so a translated URL of an excluded page
+        // still goes back to the source URL.
+        if ($isGet && $pathAfterPrefix !== null && universally_path_is_excluded($pathAfterPrefix)) {
+            $this->redirectToSource($pathAfterPrefix);
         }
 
         define('UNIVERSALLY_CURRENT_LANG', $langCode);
@@ -246,6 +256,56 @@ class UnifiedBuffer
         return [$langCode, $targetLocale, $pathAfterPrefix];
     }
 
+    /**
+     * Resolve a prefixed request path through the translated-slugs map.
+     * Returns the source path WordPress should route, or the path unchanged
+     * when the feature is off or the API can't answer. On GET, 301s when the
+     * API names a different canonical URL (e.g. the prefix-only form of a page
+     * that has a translated slug).
+     */
+    private function resolveTranslatedPath(string $langCode, string $pathAfterPrefix, bool $isGet): string
+    {
+        if (universally_path_is_non_translatable($pathAfterPrefix)) {
+            return $pathAfterPrefix;
+        }
+
+        $resolved = universally_resolve_url_slug($langCode, $pathAfterPrefix);
+        if ($resolved === null) {
+            return $pathAfterPrefix;
+        }
+
+        $redirectTo = $resolved['redirectTo'];
+        if ($isGet && $redirectTo !== null && !universally_url_paths_match($redirectTo, '/' . $langCode . $pathAfterPrefix)) {
+            $this->redirectToPath($redirectTo);
+        }
+
+        universally_current_url_alternates($resolved['alternates']);
+
+        // Keep the request's own bytes when only the encoding differs.
+        return universally_url_paths_match($resolved['sourcePath'], $pathAfterPrefix)
+            ? $pathAfterPrefix
+            : $resolved['sourcePath'];
+    }
+
+    /**
+     * 301 to a same-site path, keeping the query string. The redirect is
+     * cached for a day only: these mappings flip when the site owner turns
+     * translated slugs off, and a browser holding a permanent 301 the other
+     * way would loop.
+     */
+    private function redirectToPath(string $path): void
+    {
+        if (!empty($_SERVER['QUERY_STRING'])) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- esc_url_raw wraps the full URL below.
+            $path .= '?' . wp_unslash($_SERVER['QUERY_STRING']);
+        }
+        if (!headers_sent()) {
+            header('Cache-Control: max-age=' . DAY_IN_SECONDS);
+        }
+        wp_safe_redirect(esc_url_raw(home_url($path)), 301);
+        exit;
+    }
+
     private function redirectToSource(string $pathAfterPrefix): void
     {
         $redirectUrl = $pathAfterPrefix === '' ? '/' : $pathAfterPrefix;
@@ -297,6 +357,14 @@ class UnifiedBuffer
         }
 
         $newPath = '/' . $langCode . $path;
+        // Translated URL slugs: send the visitor straight to the translated
+        // path instead of the prefix-only one, saving a second redirect.
+        if (universally_url_slugs_enabled()) {
+            $resolved = universally_resolve_url_slug('', $path);
+            if ($resolved !== null && isset($resolved['alternates'][$langCode])) {
+                $newPath = $resolved['alternates'][$langCode];
+            }
+        }
         $query = !empty($parsed['query']) ? '?' . $parsed['query'] : '';
 
         wp_safe_redirect(esc_url_raw(home_url($newPath . $query)), 302);
