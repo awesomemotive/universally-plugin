@@ -409,6 +409,194 @@ function universally_get_site_id(): string
 }
 
 /**
+ * Translated URL slugs flags from the site config. An API that predates the
+ * feature sends no `urlSlugs` object, which reads as both flags off.
+ *
+ * @return array{enabled: bool, used: bool}
+ */
+function universally_url_slugs_flags(): array
+{
+    $flags = universally_get_site_config()['urlSlugs'] ?? [];
+    $flags = is_array($flags) ? $flags : [];
+
+    return [
+        'enabled' => !empty($flags['enabled']),
+        'used' => !empty($flags['used']),
+    ];
+}
+
+/**
+ * Whether translated URL slugs are switched on for this site: links point at
+ * translated paths and source pages advertise them in hreflang.
+ */
+function universally_url_slugs_enabled(): bool
+{
+    return universally_url_slugs_flags()['enabled'];
+}
+
+/**
+ * Whether the site has ever stored a translated slug. Stays true after the
+ * switch is turned off, so old translated URLs keep redirecting.
+ */
+function universally_url_slugs_used(): bool
+{
+    return universally_url_slugs_flags()['used'];
+}
+
+/**
+ * Version baked into every cached resolve answer's key. Bumping it drops the
+ * whole cache at once, without having to find and delete each transient.
+ */
+function universally_url_slug_cache_version(): int
+{
+    return max(1, (int) get_option('universally_url_slug_cache_version', 1));
+}
+
+function universally_bump_url_slug_cache_version(): void
+{
+    update_option('universally_url_slug_cache_version', universally_url_slug_cache_version() + 1, false);
+}
+
+/**
+ * Whether two URL paths are the same once percent-encoding and case are
+ * ignored. The API percent-encodes translated parts, so paths are never
+ * compared byte for byte.
+ */
+function universally_url_paths_match(string $a, string $b): bool
+{
+    return strtolower(rawurldecode($a)) === strtolower(rawurldecode($b));
+}
+
+/**
+ * Whether a value is a same-site absolute path the API may hand back.
+ *
+ * @param mixed $path
+ */
+function universally_is_safe_url_path($path): bool
+{
+    return is_string($path)
+        && $path !== ''
+        && $path[0] === '/'
+        && strpos($path, '//') !== 0
+        && strlen($path) <= 2048
+        && strpbrk($path, "?#\\") === false;
+}
+
+/**
+ * Ask the API how a path maps between its source and translated forms.
+ *
+ * $path is the request path without the language prefix (still
+ * percent-encoded), $langCode the URL prefix it came under ('' for the source
+ * language). Answers are cached for a day, failures for a minute.
+ *
+ * Fails open: returns null when the feature is off, the site isn't connected
+ * or the API can't answer, and callers then behave exactly as without the
+ * feature.
+ *
+ * @return array{sourcePath: string, redirectTo: string|null, alternates: array<string, string>}|null
+ */
+function universally_resolve_url_slug(string $langCode, string $path): ?array
+{
+    static $memo = [];
+
+    if (!universally_url_slugs_enabled() && !universally_url_slugs_used()) {
+        return null;
+    }
+
+    $apiKey = universally_get_api_key();
+    if ($apiKey === '' || !universally_is_safe_url_path($path)) {
+        return null;
+    }
+
+    $key = 'universally_us_' . universally_url_slug_cache_version() . '_' . md5($langCode . '|' . $path);
+
+    if (!array_key_exists($key, $memo)) {
+        $data = get_transient($key);
+
+        if (!is_array($data)) {
+            $response = (new Http(null, 3))->get(
+                '/connect/url-slugs/resolve?' . http_build_query(['path' => $path, 'lang' => $langCode], '', '&', PHP_QUERY_RFC3986),
+                ['X-API-Key' => $apiKey]
+            );
+            $data = is_array($response) && !empty($response['success'])
+                ? universally_sanitize_resolved_url_slug($response['data'] ?? null)
+                : null;
+            // An empty array marks a failure, so a down API isn't asked on every request.
+            set_transient($key, $data ?? [], $data !== null ? DAY_IN_SECONDS : MINUTE_IN_SECONDS);
+        }
+
+        $memo[$key] = !empty($data) ? $data : null;
+    }
+
+    if ($memo[$key] === null) {
+        return null;
+    }
+
+    /**
+     * Filter a resolved translated-slug answer.
+     *
+     * Applied after the cache read, so filtered values are never persisted.
+     * Return null to ignore the answer for this request (the plugin then
+     * routes the path as written, as if the feature were off).
+     *
+     * @param array  $resolved sourcePath (path WordPress serves), redirectTo
+     *                         (prefixed path to 301 to, or null) and
+     *                         alternates (URL prefix => path, '' = source).
+     * @param string $langCode URL prefix of the request ('' for the source).
+     * @param string $path     Request path without the language prefix.
+     */
+    $resolved = apply_filters('universally_resolved_url_slug', $memo[$key], $langCode, $path);
+
+    return is_array($resolved) ? universally_sanitize_resolved_url_slug($resolved) : null;
+}
+
+/**
+ * Keep only a well-formed resolve answer: same-site paths, string keys.
+ *
+ * @param mixed $data
+ * @return array{sourcePath: string, redirectTo: string|null, alternates: array<string, string>}|null
+ */
+function universally_sanitize_resolved_url_slug($data): ?array
+{
+    if (!is_array($data) || !universally_is_safe_url_path($data['sourcePath'] ?? null)) {
+        return null;
+    }
+
+    $redirectTo = $data['redirectTo'] ?? null;
+    $rawAlternates = $data['alternates'] ?? null;
+    $alternates = [];
+    foreach (is_array($rawAlternates) ? $rawAlternates : [] as $prefix => $altPath) {
+        if (universally_is_safe_url_path($altPath)) {
+            $alternates[(string) $prefix] = $altPath;
+        }
+    }
+
+    return [
+        'sourcePath' => $data['sourcePath'],
+        'redirectTo' => universally_is_safe_url_path($redirectTo) ? $redirectTo : null,
+        'alternates' => $alternates,
+    ];
+}
+
+/**
+ * Alternates (URL prefix => path) of the current translated request, set by
+ * UnifiedBuffer once the incoming path is resolved. Pass an array to store.
+ *
+ * @param array<string, string>|null $set
+ * @return array<string, string>|null
+ */
+function universally_current_url_alternates(?array $set = null): ?array
+{
+    static $alternates = null;
+
+    if ($set !== null) {
+        $alternates = $set;
+    }
+
+    return $alternates;
+}
+
+/**
  * Check whether a path (already stripped of any language prefix) matches the
  * site's exclude-pages configuration.
  *
