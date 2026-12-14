@@ -22,6 +22,7 @@ use Universally\Migration;
 use Universally\Onboarding;
 use Universally\RestApi;
 use Universally\UnifiedBuffer;
+use Universally\UrlSlugSync;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -98,3 +99,4 @@ new RestApi();
 KeyStatus::registerHooks();
 new ActivationToken();
 new Onboarding();
+new UrlSlugSync();
