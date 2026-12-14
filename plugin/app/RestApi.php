@@ -283,6 +283,7 @@ class RestApi
             delete_option('universally_api_key');
             delete_transient('universally_site_config');
             delete_transient('universally_all_languages');
+            universally_bump_url_slug_cache_version();
 
             return new WP_REST_Response([
                 'valid'   => false,
@@ -317,6 +318,7 @@ class RestApi
             // language list cached while disconnected).
             delete_transient('universally_site_config');
             delete_transient('universally_all_languages');
+            universally_bump_url_slug_cache_version();
         }
 
         return new WP_REST_Response([
@@ -341,6 +343,9 @@ class RestApi
     public function refreshSiteConfig(): WP_REST_Response
     {
         universally_get_exclude_pages(true);
+        // The API pushes this after translated-slug edits, renames and switch
+        // changes: drop every cached resolve answer so they show at once.
+        universally_bump_url_slug_cache_version();
 
         return new WP_REST_Response(['success' => true], 200);
     }
