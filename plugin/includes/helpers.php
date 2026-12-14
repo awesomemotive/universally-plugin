@@ -685,6 +685,21 @@ function universally_get_switcher_urls(): array
         }
     }
 
+    // Translated URL slugs: per-language paths from the API. A translated
+    // request stored them while routing; a source page asks once (cached) and
+    // only while the feature is on.
+    $alternates = universally_current_url_alternates();
+    $baseQuery = '';
+    $queryPos = strpos($basePath, '?');
+    $pathOnly = $queryPos === false ? $basePath : substr($basePath, 0, $queryPos);
+    if ($queryPos !== false) {
+        $baseQuery = substr($basePath, $queryPos);
+    }
+    if ($alternates === null && $currentLang === null && universally_url_slugs_enabled() && !universally_path_is_non_translatable($pathOnly)) {
+        $resolved = universally_resolve_url_slug('', $pathOnly);
+        $alternates = $resolved !== null ? $resolved['alternates'] : null;
+    }
+
     // Resolved up front: collision handling needs to see the whole set at once.
     $hreflangCodes = universally_resolve_hreflang_codes($languages);
 
@@ -708,10 +723,14 @@ function universally_get_switcher_urls(): array
         $urlPrefix = $lang['urlPrefix'] ?? '';
 
         if (!empty($lang['isSource'])) {
-            $lang['url'] = $homeUrl . $basePath;
+            $lang['url'] = isset($alternates[''])
+                ? $homeUrl . $alternates[''] . $baseQuery
+                : $homeUrl . $basePath;
             $lang['isCurrent'] = ($currentLang === null);
         } elseif (!empty($urlPrefix)) {
-            $lang['url'] = $homeUrl . '/' . $urlPrefix . $basePath;
+            $lang['url'] = isset($alternates[$urlPrefix])
+                ? $homeUrl . $alternates[$urlPrefix] . $baseQuery
+                : $homeUrl . '/' . $urlPrefix . $basePath;
             $lang['isCurrent'] = ($currentLang === $urlPrefix);
         }
 
@@ -719,8 +738,9 @@ function universally_get_switcher_urls(): array
             /**
              * Filter the URL for a single language.
              *
-             * For URL layouts the plugin doesn't build itself — a per-language
-             * subdomain, or a translated slug.
+             * For URL layouts the plugin doesn't build itself, such as a
+             * per-language subdomain. Translated slugs from the dashboard are
+             * already applied when this runs.
              *
              * @param string $url      The path-prefixed URL.
              * @param array  $lang     The language entry.
