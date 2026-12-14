@@ -57,6 +57,11 @@ class UrlSlugSync
             ['from' => $from, 'to' => $to],
             ['X-API-Key' => $apiKey]
         );
+
+        // The API doesn't push refresh-site-config for a rename the plugin
+        // started, so drop the cached resolve answers here: otherwise the old
+        // slug's answers would linger for up to a day.
+        universally_bump_url_slug_cache_version();
     }
 
     private function isPart(string $slug): bool
