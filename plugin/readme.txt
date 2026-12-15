@@ -245,6 +245,10 @@ You can reach our support team through the [Universally dashboard](https://app.u
 
 == Changelog ==
 
+= 1.0.12 =
+* Improvement: The language switcher handles page addresses with unusual characters in them more reliably.
+* Change: Universally now requires WordPress 6.6 or later.
+
 = 1.0.11 =
 * Fix: A damaged saved API key no longer crashes the whole site. The plugin now shows as disconnected so you can reconnect.
 

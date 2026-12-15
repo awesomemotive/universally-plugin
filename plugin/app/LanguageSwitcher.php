@@ -191,7 +191,14 @@ class LanguageSwitcher
 
     private function renderElement(array $config, array $styleOverrides = []): string
     {
-        $json = wp_json_encode($config, JSON_HEX_APOS | JSON_UNESCAPED_UNICODE);
+        // Hex-escape every character that means something in HTML. esc_attr()
+        // does not double-encode, so an entity smuggled in through the request
+        // URI (e.g. "&quot;") would otherwise survive it, be decoded by the
+        // browser and break out of a JSON string before JSON.parse() runs.
+        $json = wp_json_encode(
+            $config,
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE
+        );
         $style = $this->buildStyleAttr($styleOverrides);
         $styleAttr = $style ? " style='" . esc_attr($style) . "'" : '';
         $html = "<universally-switcher data-config='" . esc_attr($json) . "'" . $styleAttr . "></universally-switcher>";
