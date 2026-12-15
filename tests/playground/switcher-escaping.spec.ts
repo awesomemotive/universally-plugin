@@ -50,4 +50,32 @@ test.describe('language switcher config escaping', () => {
     expect(html).not.toContain('<b id="injected">');
     expect(html).toContain('&lt;b id="injected"&gt;');
   });
+
+  test('links and flags only accept http and https addresses', async ({ page }) => {
+    await page.goto('/');
+    const switcher = page.locator('universally-switcher').first();
+    await expect(switcher).toBeAttached();
+
+    const result = await switcher.evaluate((el) => {
+      const config = JSON.parse(el.getAttribute('data-config') ?? '{}');
+      config.showFlags = true;
+      for (const lang of config.languages) {
+        if (!lang.isCurrent) {
+          lang.url = 'javascript:alert(1)';
+          lang.flagUrl = 'data:image/svg+xml,<svg/>';
+        }
+      }
+      el.setAttribute('data-config', JSON.stringify(config));
+      const copy = el.cloneNode() as HTMLElement;
+      el.replaceWith(copy);
+      const root = copy.shadowRoot!;
+      return {
+        hrefs: [...root.querySelectorAll('.dropdown a')].map((a) => a.getAttribute('href')),
+        srcs: [...root.querySelectorAll('.dropdown img')].map((img) => img.getAttribute('src')),
+      };
+    });
+    expect(result.hrefs.length).toBeGreaterThan(0);
+    expect(result.hrefs).toEqual(result.hrefs.map(() => '#'));
+    expect(result.srcs).toEqual([]);
+  });
 });

@@ -55,9 +55,22 @@ class UniversallySwitcher extends HTMLElement {
       { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
     ));
 
+    // Links and flag images only accept web addresses: a filter that sets a
+    // javascript: or data: URL gets an inert link and no image.
+    const webUrl = (value) => {
+      const raw = String(value ?? '');
+      try {
+        const { protocol } = new URL(raw, window.location.href);
+        return protocol === 'http:' || protocol === 'https:' ? raw : '';
+      } catch {
+        return '';
+      }
+    };
+
     const flagHtml = (lang) => {
-      if (!showFlags || !lang.flagUrl) return '';
-      return `<img class="flag" src="${esc(lang.flagUrl)}" alt="" />`;
+      const src = webUrl(lang.flagUrl);
+      if (!showFlags || !src) return '';
+      return `<img class="flag" src="${esc(src)}" alt="" />`;
     };
 
     const nameHtml = (lang) => {
@@ -86,8 +99,8 @@ class UniversallySwitcher extends HTMLElement {
       // the stored preference even when the click handler doesn't run (new tab,
       // prefetch, cookie path/domain mismatch). PHP strips the marker and
       // redirects to the clean URL.
-      const url = String(lang.url ?? '');
-      const href = lang.isSource
+      const url = webUrl(lang.url);
+      const href = !url ? '#' : lang.isSource
         ? `${url}${url.includes('?') ? '&' : '?'}universally_switch=source`
         : url;
       return `<li><a href="${esc(href)}" hreflang="${esc(hreflang)}" lang="${esc(hreflang)}" data-lang="${esc(dataLang)}">${labelHtml(lang)}</a></li>`;
