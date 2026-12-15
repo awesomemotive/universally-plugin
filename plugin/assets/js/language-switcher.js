@@ -50,19 +50,24 @@ class UniversallySwitcher extends HTMLElement {
       hostStyles = `position:fixed;${pos};z-index:999999;`;
     }
 
+    // Every config value is data, never markup: escape it before it reaches innerHTML.
+    const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+    ));
+
     const flagHtml = (lang) => {
       if (!showFlags || !lang.flagUrl) return '';
-      return `<img class="flag" src="${lang.flagUrl}" alt="" />`;
+      return `<img class="flag" src="${esc(lang.flagUrl)}" alt="" />`;
     };
 
     const nameHtml = (lang) => {
       if (!showNames) return '';
-      return `<span class="name">${lang.originalName || lang.name || ''}</span>`;
+      return `<span class="name">${esc(lang.originalName || lang.name || '')}</span>`;
     };
 
     const codeHtml = (lang) => {
       const code = (lang.region || lang.variant || '').split('-')[0];
-      return `<span class="code">${code.toUpperCase()}</span>`;
+      return `<span class="code">${esc(code.toUpperCase())}</span>`;
     };
 
     const labelHtml = (lang) => {
@@ -81,10 +86,11 @@ class UniversallySwitcher extends HTMLElement {
       // the stored preference even when the click handler doesn't run (new tab,
       // prefetch, cookie path/domain mismatch). PHP strips the marker and
       // redirects to the clean URL.
+      const url = String(lang.url ?? '');
       const href = lang.isSource
-        ? `${lang.url}${lang.url.includes('?') ? '&' : '?'}universally_switch=source`
-        : lang.url;
-      return `<li><a href="${href}" hreflang="${hreflang}" lang="${hreflang}" data-lang="${dataLang}">${labelHtml(lang)}</a></li>`;
+        ? `${url}${url.includes('?') ? '&' : '?'}universally_switch=source`
+        : url;
+      return `<li><a href="${esc(href)}" hreflang="${esc(hreflang)}" lang="${esc(hreflang)}" data-lang="${esc(dataLang)}">${labelHtml(lang)}</a></li>`;
     }).join('');
 
     this.shadowRoot.innerHTML = `
