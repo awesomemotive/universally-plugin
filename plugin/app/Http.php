@@ -49,6 +49,15 @@ class Http
     }
 
     /**
+     * Fire-and-forget POST: returns as soon as the request is sent, without
+     * waiting for (or reading) the answer.
+     */
+    public function postNonBlocking(string $endpoint, array $body = [], array $headers = []): bool
+    {
+        return $this->request('POST', $endpoint, $body, $headers, false, false) !== false;
+    }
+
+    /**
      * @return array|false
      */
     public function delete(string $endpoint, array $body = [], array $headers = [])
@@ -67,7 +76,7 @@ class Http
     /**
      * @return array|false
      */
-    private function request(string $method, string $endpoint, array $body = [], array $headers = [], bool $gzip = false)
+    private function request(string $method, string $endpoint, array $body = [], array $headers = [], bool $gzip = false, bool $blocking = true)
     {
         $url = $this->apiUrl . ltrim($endpoint, '/');
 
@@ -105,11 +114,20 @@ class Http
             $args['data_format'] = 'body';
         }
 
+        if (!$blocking) {
+            $args['blocking'] = false;
+        }
+
         $response = wp_remote_request($url, $args);
 
         if (is_wp_error($response)) {
             Log::error('API request failed: ' . $response->get_error_message());
             return false;
+        }
+
+        // A non-blocking request has no answer to read.
+        if (!$blocking) {
+            return [];
         }
 
         $statusCode = wp_remote_retrieve_response_code($response);

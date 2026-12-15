@@ -19,10 +19,43 @@ class UnifiedBuffer
     private const LANG_COOKIE = 'universally_lang';
     private const SWITCH_PARAM = 'universally_switch';
     private const SOURCE_COOKIE_VALUE = 'source';
+    private const SLUG_RECHECK_TRANSIENT = 'universally_url_slug_recheck';
+
+    /** True when a translated GET skipped the slug lookup because the cached site config says the feature is off. */
+    private $slugLookupSkipped = false;
+
+    /** The translated request's own URI, kept before REQUEST_URI is rewritten to the source path. */
+    private $originalRequestUri = '';
 
     public function __construct()
     {
         add_action('init', [$this, 'setup'], 1);
+        add_action('template_redirect', [$this, 'recheckSlugsOn404'], 0);
+    }
+
+    /**
+     * A translated URL that 404s while the cached site config says translated
+     * slugs are off may be a slug the API already serves: the config is cached
+     * for 15 minutes, and the API's refresh push can fail to reach the site.
+     * Refetch the config (at most once a minute per site) and, if the feature
+     * turns out to be on, send the visitor back to the same URL so it resolves.
+     */
+    public function recheckSlugsOn404(): void
+    {
+        if (!$this->slugLookupSkipped || !is_404() || get_transient(self::SLUG_RECHECK_TRANSIENT) !== false) {
+            return;
+        }
+        set_transient(self::SLUG_RECHECK_TRANSIENT, 1, MINUTE_IN_SECONDS);
+        universally_get_site_config(true);
+        if (!universally_url_slugs_enabled() && !universally_url_slugs_used()) {
+            return;
+        }
+        if ($this->originalRequestUri === '') {
+            return;
+        }
+        nocache_headers();
+        wp_safe_redirect(esc_url_raw(home_url($this->originalRequestUri)), 302);
+        exit;
     }
 
     /**
@@ -123,9 +156,19 @@ class UnifiedBuffer
             if (universally_remember_language_enabled()) {
                 $this->setLanguageCookie($langCode);
             }
-            if (universally_path_is_excluded($pathAfterPrefix)) {
-                $this->redirectToSource($pathAfterPrefix);
-            }
+        }
+
+        // Translated URL slugs: map /{lang}/articole/x/ back to the source path
+        // WordPress knows (/articles/x/). Non-GET requests are mapped too, so a
+        // form posting to its own translated URL still reaches the right post.
+        if ($pathAfterPrefix !== null) {
+            $pathAfterPrefix = $this->resolveTranslatedPath($langCode, $pathAfterPrefix, $isGet);
+        }
+
+        // Runs on the source path, so a translated URL of an excluded page
+        // still goes back to the source URL.
+        if ($isGet && $pathAfterPrefix !== null && universally_path_is_excluded($pathAfterPrefix)) {
+            $this->redirectToSource($pathAfterPrefix);
         }
 
         define('UNIVERSALLY_CURRENT_LANG', $langCode);
@@ -246,6 +289,62 @@ class UnifiedBuffer
         return [$langCode, $targetLocale, $pathAfterPrefix];
     }
 
+    /**
+     * Resolve a prefixed request path through the translated-slugs map.
+     * Returns the source path WordPress should route, or the path unchanged
+     * when the feature is off or the API can't answer. On GET, 301s when the
+     * API names a different canonical URL (e.g. the prefix-only form of a page
+     * that has a translated slug).
+     */
+    private function resolveTranslatedPath(string $langCode, string $pathAfterPrefix, bool $isGet): string
+    {
+        if (universally_path_is_non_translatable($pathAfterPrefix)) {
+            return $pathAfterPrefix;
+        }
+
+        if ($isGet && !universally_url_slugs_enabled() && !universally_url_slugs_used()) {
+            $this->slugLookupSkipped = true;
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- kept verbatim for the recheck redirect, which escapes it.
+            $this->originalRequestUri = isset($_SERVER['REQUEST_URI']) ? wp_unslash($_SERVER['REQUEST_URI']) : '';
+        }
+
+        $resolved = universally_resolve_url_slug($langCode, $pathAfterPrefix);
+        if ($resolved === null) {
+            return $pathAfterPrefix;
+        }
+
+        $redirectTo = $resolved['redirectTo'];
+        if ($isGet && $redirectTo !== null && !universally_url_paths_match($redirectTo, '/' . $langCode . $pathAfterPrefix)) {
+            $this->redirectToPath($redirectTo);
+        }
+
+        universally_current_url_alternates($resolved['alternates']);
+
+        // Keep the request's own bytes when only the encoding differs.
+        return universally_url_paths_match($resolved['sourcePath'], $pathAfterPrefix)
+            ? $pathAfterPrefix
+            : $resolved['sourcePath'];
+    }
+
+    /**
+     * 301 to a same-site path, keeping the query string. The redirect is
+     * cached for a day only: these mappings flip when the site owner turns
+     * translated slugs off, and a browser holding a permanent 301 the other
+     * way would loop.
+     */
+    private function redirectToPath(string $path): void
+    {
+        if (!empty($_SERVER['QUERY_STRING'])) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- esc_url_raw wraps the full URL below.
+            $path .= '?' . wp_unslash($_SERVER['QUERY_STRING']);
+        }
+        if (!headers_sent()) {
+            header('Cache-Control: max-age=' . DAY_IN_SECONDS);
+        }
+        wp_safe_redirect(esc_url_raw(home_url($path)), 301);
+        exit;
+    }
+
     private function redirectToSource(string $pathAfterPrefix): void
     {
         $redirectUrl = $pathAfterPrefix === '' ? '/' : $pathAfterPrefix;
@@ -297,6 +396,14 @@ class UnifiedBuffer
         }
 
         $newPath = '/' . $langCode . $path;
+        // Translated URL slugs: send the visitor straight to the translated
+        // path instead of the prefix-only one, saving a second redirect.
+        if (universally_url_slugs_enabled()) {
+            $resolved = universally_resolve_url_slug('', $path);
+            if ($resolved !== null && isset($resolved['alternates'][$langCode])) {
+                $newPath = $resolved['alternates'][$langCode];
+            }
+        }
         $query = !empty($parsed['query']) ? '?' . $parsed['query'] : '';
 
         wp_safe_redirect(esc_url_raw(home_url($newPath . $query)), 302);
