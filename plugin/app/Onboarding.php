@@ -489,11 +489,15 @@ class Onboarding
             $settings['usage_tracking'] = sanitize_text_field(wp_unslash($_GET['usage_tracking'])) === '1';
             update_option(UNIVERSALLY_SETTINGS_KEY, $settings);
         }
+        $attemptId = $valid && isset($_GET['attempt_id'], $_GET['usage_tracking'])
+            && is_string($_GET['attempt_id']) && $_GET['usage_tracking'] === '1'
+            ? sanitize_text_field(wp_unslash($_GET['attempt_id']))
+            : '';
         // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         $isWelcome = ($token === '');
 
-        $this->renderShell(function () use ($token, $valid): void {
+        $this->renderShell(function () use ($token, $valid, $attemptId): void {
             if ($token === '') {
                 $this->renderLanding();
             } elseif (!$valid) {
@@ -501,7 +505,7 @@ class Onboarding
                     __('This connection link is invalid or has expired. Please try connecting again.', 'universally-language-translation-multilingual-tool')
                 );
             } else {
-                $this->renderConnecting($token);
+                $this->renderConnecting($token, $attemptId);
             }
         }, $isWelcome);
     }
@@ -836,7 +840,7 @@ class Onboarding
      * Token + valid state — auto-run exchange → commit. The key stays server-side;
      * this JS only handles the opaque exchangeId and display info.
      */
-    private function renderConnecting(string $token): void
+    private function renderConnecting(string $token, string $attemptId): void
     {
         $restRoot    = esc_url_raw(rest_url('universally/v1/'));
         $nonce       = wp_create_nonce('wp_rest');
@@ -866,6 +870,7 @@ class Onboarding
             var root  = <?php echo wp_json_encode($restRoot); ?>;
             var nonce = <?php echo wp_json_encode($nonce); ?>;
             var token = <?php echo wp_json_encode($token); ?>;
+            var attemptId = <?php echo wp_json_encode($attemptId); ?>;
 
             function show(id) {
                 ['uvly-step-connecting', 'uvly-step-error'].forEach(function (s) {
@@ -888,7 +893,9 @@ class Onboarding
 
             post('activation/exchange', { token: token }).then(function (ex) {
                 if (!ex || !ex.success) { return fail(ex && ex.message); }
-                return post('activation/commit', { exchangeId: ex.exchangeId }).then(function (co) {
+                var payload = { exchangeId: ex.exchangeId };
+                if (attemptId) payload.attemptId = attemptId;
+                return post('activation/commit', payload).then(function (co) {
                     if (!co || !co.success) { return fail(co && co.message); }
                     // Connected — go straight to the Universally dashboard.
                     window.location.href = <?php echo wp_json_encode($settingsUrl); ?>;

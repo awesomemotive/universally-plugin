@@ -136,6 +136,7 @@ class ActivationToken
         ], 200);
     }
 
+    /** Persist the exchanged API key and record a consented Connect completion. */
     public function commit(WP_REST_Request $request): WP_REST_Response
     {
         $body       = $request->get_json_params();
@@ -165,6 +166,17 @@ class ActivationToken
         delete_transient('universally_site_config');
         delete_transient('universally_all_languages');
         universally_bump_url_slug_cache_version();
+
+        $attemptId = $body['attemptId'] ?? null;
+        $settings = get_option(UNIVERSALLY_SETTINGS_KEY, []);
+        if (is_string($attemptId) && preg_match('/\A[A-Za-z0-9]{32}\z/', $attemptId)
+            && is_array($settings) && !empty($settings['usage_tracking'])
+        ) {
+            (new Http(null, 3))->postNonBlocking('onboarding/funnel-events', [
+                'attemptId' => $attemptId,
+                'event'     => 'wp_connection_committed',
+            ]);
+        }
 
         return new WP_REST_Response([
             'success'     => true,
