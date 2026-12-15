@@ -61,6 +61,7 @@ class Onboarding
         register_activation_hook(UNIVERSALLY_PLUGIN_FILE, [$this, 'scheduleRedirect']);
         add_action('admin_init', [$this, 'maybeRedirect']);
         add_action('wp_ajax_universally_prepare_preview', [$this, 'ajaxPreparePreview']);
+        add_action('wp_ajax_universally_record_onboarding', [$this, 'ajaxRecordOnboarding']);
         add_action('admin_menu', [$this, 'registerCallbackPage']);
         add_action('current_screen', [$this, 'setCallbackPageTitle']);
         add_action('current_screen', [$this, 'suppressAdminNotices']);
@@ -396,6 +397,43 @@ class Onboarding
     }
 
     /**
+     * Forward an opted-in welcome milestone from the authenticated admin page.
+     */
+    public function ajaxRecordOnboarding(): void
+    {
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error('Permission denied', 403);
+            return;
+        }
+        check_ajax_referer('universally_record_onboarding', 'nonce');
+
+        $attempt = isset($_POST['attemptId']) && is_string($_POST['attemptId'])
+            ? sanitize_text_field(wp_unslash($_POST['attemptId']))
+            : '';
+        $event = isset($_POST['event']) && is_string($_POST['event'])
+            ? sanitize_text_field(wp_unslash($_POST['event']))
+            : '';
+        if (!preg_match('/\A[A-Za-z0-9]{32}\z/', $attempt)
+            || !in_array($event, ['wp_welcome_viewed', 'wp_connect_clicked'], true)
+        ) {
+            wp_send_json_error('Invalid onboarding event', 400);
+            return;
+        }
+
+        $response = wp_remote_post(universally_get_api_url() . '/onboarding/funnel-events', [
+            'timeout'     => 3,
+            'redirection' => 0,
+            'headers'     => ['Content-Type' => 'application/json'],
+            'body'        => wp_json_encode(['attemptId' => $attempt, 'event' => $event]),
+        ]);
+        if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 204) {
+            wp_send_json_error('Onboarding event unavailable', 502);
+            return;
+        }
+        wp_send_json_success();
+    }
+
+    /**
      * The site's current anonymous-usage-tracking preference, used as the default
      * for the connect consent checkbox and as the outbound `usage` value.
      *
@@ -693,6 +731,48 @@ class Onboarding
         (function () {
             var cb  = document.getElementById('uvly-usage');
             var cta = document.getElementById('uvly-cta');
+            var attempt = <?php echo wp_json_encode(wp_generate_password(32, false)); ?>;
+            var attemptKey = 'universally_onboarding_attempt:' + window.location.pathname;
+            var viewSent = false;
+
+            /**
+             * Reuse the attempt in this tab across welcome reloads for 30 minutes.
+             * A blocked session store falls back to the ID generated for this page.
+             */
+            function rememberAttempt() {
+                try {
+                    var previous = JSON.parse(sessionStorage.getItem(attemptKey));
+                    if (previous && previous.expires > Date.now() && typeof previous.id === 'string'
+                        && /^[A-Za-z0-9]{32}$/.test(previous.id)) {
+                        attempt = previous.id;
+                        return;
+                    }
+                    sessionStorage.setItem(attemptKey, JSON.stringify({
+                        id: attempt, expires: Date.now() + 30 * 60 * 1000
+                    }));
+                } catch (e) {}
+            }
+
+            /** Send a consented milestone without waiting for it before navigation. */
+            function record(event) {
+                if (!cb || !cb.checked || typeof window.fetch !== 'function') return;
+                var form = new FormData();
+                form.append('action', 'universally_record_onboarding');
+                form.append('nonce', <?php echo wp_json_encode(wp_create_nonce('universally_record_onboarding')); ?>);
+                form.append('attemptId', attempt);
+                form.append('event', event);
+                fetch(<?php echo wp_json_encode(admin_url('admin-ajax.php')); ?>, {
+                    method: 'POST', body: form, credentials: 'same-origin', keepalive: true
+                }).catch(function () {});
+            }
+
+            /** Count the welcome after it becomes visible and usage sharing is enabled. */
+            function viewWelcome() {
+                if (viewSent || !cb || !cb.checked || document.visibilityState !== 'visible') return;
+                viewSent = true;
+                record('wp_welcome_viewed');
+            }
+
             // Before opening the wizard, hand Universally this site's logged-out
             // homepage so the wizard can preview it translated (works for local
             // and private sites too). Best effort with a short budget: the wizard
@@ -719,14 +799,27 @@ class Onboarding
                 });
             }
             if (cb && cta) {
+                /** Carry the ID to hosted Connect only while usage sharing is enabled. */
                 var sync = function () {
                     try {
                         var u = new URL(cta.href);
                         u.searchParams.set('usage', cb.checked ? '1' : '0');
+                        if (cb.checked) {
+                            rememberAttempt();
+                            u.searchParams.set('attempt_id', attempt);
+                        } else {
+                            u.searchParams.delete('attempt_id');
+                        }
                         cta.href = u.toString();
                     } catch (e) {}
+                    viewWelcome();
                 };
                 cb.addEventListener('change', sync);
+                document.addEventListener('visibilitychange', viewWelcome);
+                cta.addEventListener('click', function () {
+                    viewWelcome();
+                    record('wp_connect_clicked');
+                }, true);
                 sync();
             }
             // Keep the "Learn more" link from toggling the checkbox via the label.
