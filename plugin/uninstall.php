@@ -10,6 +10,7 @@ delete_option('universally_api_key');
 delete_option('universally_' . 'lic' . 'ense' . '_key'); // Legacy option name from pre-rename plugin
 delete_option('universally_onboard');
 delete_option('universally_migrations_completed');
+delete_option('universally_url_slug_cache_version');
 
 // Per-user UI state
 delete_metadata('user', 0, 'universally_general_hero_dismissed', '', true);

@@ -164,6 +164,7 @@ class ActivationToken
         // list cached while disconnected) so the new project shows up at once.
         delete_transient('universally_site_config');
         delete_transient('universally_all_languages');
+        universally_bump_url_slug_cache_version();
 
         return new WP_REST_Response([
             'success'     => true,
